@@ -1,8 +1,12 @@
 import { requireSession } from "@/lib/auth";
 import { sql } from "@/lib/db";
 import { fecha } from "@/lib/format";
-import { asignarCliente, guardarUsuario, subirArchivo } from "./actions";
+import { asignarCliente, diagnosticoKameAccion, guardarUsuario, sincronizarKameAccion, subirArchivo } from "./actions";
+import { KameForm } from "./kame";
+import { hoyChile, kameConfigurado } from "@/lib/kame";
 import { UploadForm, UserForm } from "./forms";
+
+export const maxDuration = 60;
 
 export default async function Admin() {
   await requireSession(["socio"]);
@@ -14,10 +18,24 @@ export default async function Admin() {
     sql`select i.*, i.created_at::text creado, u.name from imports i left join users u on u.id = i.user_id order by i.id desc limit 10`,
   ]);
   const asignables = users.filter((u) => u.active && u.role !== "bodega");
+  const [ult] = await sql`select max(fecha)::text f from sales_lines`;
+  const [kame] = await sql`select detalle, created_at::text creado from imports where tipo = 'kame' order by id desc limit 1`;
+  // Sugerencia: desde el día siguiente a la última venta cargada
+  const desdeSug = ult?.f ? new Date(new Date(ult.f + "T00:00:00Z").getTime() + 864e5).toISOString().slice(0, 10) : hoyChile(-30);
 
   return (
     <>
       <h1>Administración</h1>
+
+      <section className="card space-y-2">
+        <h2 className="text-lg">Conexión con Kame ERP</h2>
+        <p className="text-sm text-slate-500">
+          Todos los días a las 7:00 la app baja de Kame las ventas de los últimos 7 días y el stock actual.
+          Última venta cargada: <b>{ult?.f ? fecha(ult.f) : "—"}</b>.
+          {kame && <> Última sincronización: {fecha(kame.creado)} · {kame.detalle}</>}
+        </p>
+        <KameForm sync={sincronizarKameAccion} diag={diagnosticoKameAccion} configurado={kameConfigurado()} desdeSugerido={desdeSug} hoy={hoyChile()} />
+      </section>
 
       <section className="space-y-3">
         <h2 className="text-lg">1. Cargar archivos</h2>

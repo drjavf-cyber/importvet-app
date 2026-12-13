@@ -93,58 +93,60 @@ const skuStr = (v: unknown) => {
 
 export type ImportResult = { ok: boolean; mensaje: string; filas?: number };
 
-// ---------- 1. Informe de ventas del software ----------
-export async function importVentas(buf: ArrayBuffer): Promise<ImportResult> {
-  const sheets = await readSheets(buf);
-  let rows: Row[] | undefined;
-  let hi = -1;
-  for (const r of sheets.values()) {
-    hi = findHeader(r, ["rut", "fecha", "producto"]);
-    if (hi >= 0) {
-      rows = r;
-      break;
-    }
-  }
-  if (!rows || hi < 0)
-    return { ok: false, mensaje: "No encontré las columnas Rut, Fecha y Producto. ¿Es el informe de ventas del software?" };
+// ---------- Campos de venta: mismos alias para el Excel y la API de Kame ----------
+const clave = (s: unknown) => norm(s).replace(/[^a-z0-9]/g, "");
 
-  const H = rows[hi];
-  const c = {
-    rut: col(H, "rut"),
-    razon: col(H, "razon social"),
-    fecha: col(H, "fecha"),
-    doc: col(H, "documento"),
-    folio: col(H, "folio"),
-    familia: col(H, "familia"),
-    vendedor: col(H, "vendedor"),
-    producto: col(H, "producto"),
-    sku: col(H, "sku"),
-    cantidad: col(H, "cantidad"),
-    precio: col(H, "precio un"),
-    total: col(H, "total linea", "total"),
-    costo: col(H, "costo venta total"),
-  };
-  if (c.total < 0 || c.cantidad < 0) return { ok: false, mensaje: "Faltan las columnas Cantidad o Total Línea." };
+const ALIAS_VENTA = {
+  fecha: ["fecha", "fechaemision", "fechadocumento", "fechadoc"],
+  documento: ["documento", "tipodocumento", "tipodoc", "nombretipodocumento"],
+  folio: ["folio", "numerodocumento", "nrodocumento", "numero"],
+  rut: ["rut", "rutcliente", "rutficha"],
+  razon: ["razonsocial", "nombrecliente", "razonsocialcliente", "cliente"],
+  familia: ["familia", "familiaarticulo", "nombrefamilia"],
+  vendedor: ["vendedor", "nombrevendedor"],
+  producto: ["producto", "articulo", "nombrearticulo", "nombreproducto", "descripcionarticulo", "descripcion"],
+  sku: ["sku", "codigoarticulo", "codarticulo", "codigo"],
+  cantidad: ["cantidad", "cant"],
+  precio: ["precioun", "preciounitario", "preciounit", "preciounidad", "precio"],
+  total: ["totallinea", "subtotal", "totalneto", "montoneto", "neto", "afecto", "total"],
+  costo: ["costoventatotal", "costototal", "costo"],
+} as const;
+type CampoVenta = keyof typeof ALIAS_VENTA;
 
+/** Busca el primer alias presente (comparación exacta de nombres normalizados) */
+function pick(rec: Record<string, unknown>, aliases: readonly string[]) {
+  for (const a of aliases) if (a in rec) return rec[a];
+  return undefined;
+}
+
+export type VentaLinea = {
+  fecha: string; documento: string | null; folio: number | null; rut: string | null; razon_social: string | null;
+  cliente: string; familia: string | null; vendedor: string | null; producto: string | null; sku: string | null;
+  cantidad: number; precio: number; total: number; costo: number;
+};
+
+/** Convierte registros (fila de Excel o ítem de la API) a líneas de venta. Las claves ya vienen normalizadas. */
+export async function lineasDesdeRegistros(recs: Record<string, unknown>[]) {
   const clients = await sql`select cliente, rut from clients`;
   const byRut = new Map(clients.filter((x) => x.rut).map((x) => [x.rut as string, x.cliente as string]));
-
-  type L = {
-    fecha: string; documento: string | null; folio: number | null; rut: string | null; razon_social: string | null;
-    cliente: string; familia: string | null; vendedor: string | null; producto: string | null; sku: string | null;
-    cantidad: number; precio: number; total: number; costo: number;
-  };
-  const lines: L[] = [];
-  for (const r of rows.slice(hi + 1)) {
-    const fecha = toDate(r[c.fecha]);
+  const encontrados = new Set<CampoVenta>();
+  const lines: VentaLinea[] = [];
+  for (const rec of recs) {
+    const v = (k: CampoVenta) => {
+      const x = pick(rec, ALIAS_VENTA[k]);
+      if (x !== undefined && x !== null && x !== "") encontrados.add(k);
+      return x;
+    };
+    const fecha = toDate(v("fecha"));
     if (!fecha) continue;
-    const rut = r[c.rut] ? String(r[c.rut]).trim() : null;
-    const razon = c.razon >= 0 && r[c.razon] ? String(r[c.razon]).trim() : null;
-    const doc = c.doc >= 0 && r[c.doc] ? String(r[c.doc]) : null;
+    const s = (k: CampoVenta) => { const x = v(k); return x === undefined || x === null || x === "" ? null : String(x).trim(); };
+    const rut = s("rut");
+    const razon = s("razon");
+    const doc = s("documento");
     const esNC = norm(doc).includes("credito");
-    let total = toNum(r[c.total]);
-    let costo = c.costo >= 0 ? toNum(r[c.costo]) : 0;
-    let cantidad = toNum(r[c.cantidad]);
+    let total = toNum(v("total"));
+    let costo = toNum(v("costo"));
+    let cantidad = toNum(v("cantidad"));
     // Las notas de crédito restan
     if (esNC) {
       total = -Math.abs(total);
@@ -152,35 +154,28 @@ export async function importVentas(buf: ArrayBuffer): Promise<ImportResult> {
       cantidad = -Math.abs(cantidad);
     }
     lines.push({
-      fecha,
-      documento: doc,
-      folio: c.folio >= 0 ? toNum(r[c.folio]) || null : null,
-      rut,
-      razon_social: razon,
+      fecha, documento: doc, folio: toNum(v("folio")) || null, rut, razon_social: razon,
       cliente: (rut && byRut.get(rut)) || razon || rut || "SIN CLIENTE",
-      familia: c.familia >= 0 && r[c.familia] ? String(r[c.familia]).trim() : null,
-      vendedor: c.vendedor >= 0 && r[c.vendedor] ? String(r[c.vendedor]).trim() : null,
-      producto: c.producto >= 0 && r[c.producto] ? String(r[c.producto]).trim() : null,
-      sku: c.sku >= 0 ? skuStr(r[c.sku]) : null,
-      cantidad,
-      precio: c.precio >= 0 ? toNum(r[c.precio]) : 0,
-      total,
-      costo,
+      familia: s("familia"), vendedor: s("vendedor"), producto: s("producto"), sku: skuStr(v("sku")),
+      cantidad, precio: toNum(v("precio")), total, costo,
     });
   }
-  if (!lines.length) return { ok: false, mensaje: "El archivo no trae líneas de venta con fecha." };
+  return { lines, encontrados };
+}
 
-  const desde = lines.reduce((a, l) => (l.fecha < a ? l.fecha : a), lines[0].fecha);
-  const hasta = lines.reduce((a, l) => (l.fecha > a ? l.fecha : a), lines[0].fecha);
+/** Guarda líneas de venta reemplazando el período [desde, hasta] (por defecto, el que cubren las líneas) */
+export async function guardarVentas(lines: VentaLinea[], rango?: { desde: string; hasta: string }): Promise<ImportResult> {
+  if (!lines.length) return { ok: false, mensaje: "No llegaron líneas de venta con fecha.", filas: 0 };
+  const desde = rango?.desde ?? lines.reduce((a, l) => (l.fecha < a ? l.fecha : a), lines[0].fecha);
+  const hasta = rango?.hasta ?? lines.reduce((a, l) => (l.fecha > a ? l.fecha : a), lines[0].fecha);
 
   await sql.begin(async (tx) => {
-    // Reemplaza el período que cubre el archivo
     await tx`delete from sales_lines where fecha between ${desde} and ${hasta}`;
     for (let i = 0; i < lines.length; i += 500) {
       await tx`insert into sales_lines ${tx(lines.slice(i, i + 500))}`;
     }
     // Clientes nuevos
-    const nuevos = new Map<string, L>();
+    const nuevos = new Map<string, VentaLinea>();
     for (const l of lines) if (!nuevos.has(l.cliente)) nuevos.set(l.cliente, l);
     for (const l of nuevos.values()) {
       await tx`insert into clients (cliente, rut, razon_social) values (${l.cliente}, ${l.rut}, ${l.razon_social})
@@ -217,6 +212,28 @@ export async function importVentas(buf: ArrayBuffer): Promise<ImportResult> {
   });
 
   return { ok: true, mensaje: `Ventas cargadas: ${lines.length} líneas del ${desde} al ${hasta}.`, filas: lines.length };
+}
+
+// ---------- 1. Informe de ventas del software (Excel) ----------
+export async function importVentas(buf: ArrayBuffer): Promise<ImportResult> {
+  const sheets = await readSheets(buf);
+  let rows: Row[] | undefined;
+  let hi = -1;
+  for (const r of sheets.values()) {
+    hi = findHeader(r, ["rut", "fecha", "producto"]);
+    if (hi >= 0) {
+      rows = r;
+      break;
+    }
+  }
+  if (!rows || hi < 0)
+    return { ok: false, mensaje: "No encontré las columnas Rut, Fecha y Producto. ¿Es el informe de ventas del software?" };
+  const H = rows[hi].map(clave);
+  if (!H.includes("cantidad") || !ALIAS_VENTA.total.some((a) => H.includes(a)))
+    return { ok: false, mensaje: "Faltan las columnas Cantidad o Total Línea." };
+  const recs = rows.slice(hi + 1).map((r) => Object.fromEntries(H.map((h, i) => [h, r[i]]).filter(([h]) => h)));
+  const { lines } = await lineasDesdeRegistros(recs);
+  return guardarVentas(lines);
 }
 
 // Asigna a cada cliente el vendedor con más venta en los últimos 12 meses (salvo asignación manual)
@@ -329,59 +346,76 @@ export async function importCuadre(buf: ArrayBuffer): Promise<ImportResult> {
 }
 
 // ---------- 3. Stock por SKU ----------
+const ALIAS_STOCK = {
+  sku: ["sku", "codigo", "codigoarticulo", "codarticulo"],
+  unidades: ["saldobodega", "saldo", "stock", "stockactual", "existencia", "disponible", "cantidad"],
+  nombre: ["articulo", "producto", "nombrearticulo", "descripcion", "nombre"],
+  familia: ["familia", "nombrefamilia"],
+  bodega: ["bodega", "nombrebodega"],
+  transito: ["transito", "entransito", "encamino", "porllegar"],
+  llegada: ["llegada", "eta", "fechaestimada", "fechallegada"],
+} as const;
+
+type StockAgg = Map<string, { nombre: string | null; unidades: number; transito: number; llegada: string | null }>;
+
+/** Agrupa registros de stock (fila de Excel o ítem de la API) por SKU, sumando bodegas */
+export function stockDesdeRegistros(recs: Record<string, unknown>[]) {
+  const agg: StockAgg = new Map();
+  let omitidas = 0;
+  for (const rec of recs) {
+    const sku = skuStr(pick(rec, ALIAS_STOCK.sku));
+    if (!sku) continue;
+    // El merchandising (folletos, lápices, etc.) no es producto de venta
+    if (norm(pick(rec, ALIAS_STOCK.familia)) === "merchandising" || norm(pick(rec, ALIAS_STOCK.bodega)) === "merchandising") {
+      omitidas++;
+      continue;
+    }
+    const nombre = pick(rec, ALIAS_STOCK.nombre);
+    const a = agg.get(sku) ?? { nombre: nombre ? String(nombre) : null, unidades: 0, transito: 0, llegada: null };
+    a.unidades += toNum(pick(rec, ALIAS_STOCK.unidades));
+    a.transito += toNum(pick(rec, ALIAS_STOCK.transito));
+    a.llegada = toDate(pick(rec, ALIAS_STOCK.llegada)) ?? a.llegada;
+    agg.set(sku, a);
+  }
+  return { agg, omitidas };
+}
+
+export async function guardarStock(agg: StockAgg, omitidas = 0): Promise<ImportResult> {
+  if (!agg.size) return { ok: false, mensaje: "No llegaron productos con código y stock.", filas: 0 };
+  const conocidos = new Set((await sql`select sku from products`).map((x) => x.sku as string));
+  const nuevos = [...agg].filter(([sku]) => !conocidos.has(sku));
+  let ceros = 0;
+  await sql.begin(async (tx) => {
+    await tx`delete from stock`;
+    for (const [sku, a] of agg) {
+      await tx`insert into stock (sku, nombre, unidades, en_transito, llegada) values (${sku}, ${a.nombre}, ${a.unidades}, ${a.transito}, ${a.llegada})`;
+      if (a.nombre)
+        await tx`insert into products (sku, nombre) values (${sku}, ${a.nombre}) on conflict (sku) do nothing`;
+    }
+    // Productos que se venden pero no aparecen en el informe: stock cero (quiebre)
+    const r = await tx`insert into stock (sku, nombre, unidades)
+                       select p.sku, p.nombre, 0 from products p
+                       where p.activo and p.familia is not null and p.stock_de is null and not exists (select 1 from stock s where s.sku = p.sku)
+                       returning sku`;
+    ceros = r.length;
+  });
+  const partes = [`Stock cargado: ${agg.size} productos.`];
+  if (ceros) partes.push(`${ceros} productos que se venden no aparecen en el informe y quedan con stock 0.`);
+  if (nuevos.length) partes.push(`Códigos sin ventas registradas: ${nuevos.map(([sku, a]) => `${a.nombre ?? ""} (${sku})`).join(", ")}.`);
+  if (omitidas) partes.push(`${omitidas} artículos de merchandising omitidos.`);
+  return { ok: true, mensaje: partes.join(" "), filas: agg.size };
+}
+
 export async function importStock(buf: ArrayBuffer): Promise<ImportResult> {
   const sheets = await readSheets(buf);
   for (const rows of sheets.values()) {
     for (let hi = 0; hi < Math.min(rows.length, 15); hi++) {
-      const H = rows[hi];
-      const si = col(H, "sku", "codigo", "código");
-      const qi = col(H, "stock", "existencia", "saldo", "disponible", "cantidad");
-      if (si < 0 || qi < 0 || si === qi) continue;
-      const ni = col(H, "producto", "articulo", "descripcion", "nombre");
-      const fi = col(H, "familia");
-      const bi = col(H, "bodega");
-      const ti = col(H, "transito", "en camino", "por llegar");
-      const li = col(H, "llegada", "eta", "fecha estimada");
-
-      const agg = new Map<string, { nombre: string | null; unidades: number; transito: number; llegada: string | null }>();
-      let omitidas = 0;
-      for (const r of rows.slice(hi + 1)) {
-        const sku = skuStr(r[si]);
-        if (!sku) continue;
-        // El merchandising (folletos, lápices, etc.) no es producto de venta
-        if ((fi >= 0 && norm(r[fi]) === "merchandising") || (bi >= 0 && norm(r[bi]) === "merchandising")) {
-          omitidas++;
-          continue;
-        }
-        const a = agg.get(sku) ?? { nombre: ni >= 0 && r[ni] ? String(r[ni]) : null, unidades: 0, transito: 0, llegada: null };
-        a.unidades += toNum(r[qi]); // suma bodegas/presentaciones del mismo SKU
-        if (ti >= 0) a.transito += toNum(r[ti]);
-        if (li >= 0) a.llegada = toDate(r[li]) ?? a.llegada;
-        agg.set(sku, a);
-      }
+      const H = rows[hi].map(clave);
+      if (!ALIAS_STOCK.sku.some((a) => H.includes(a)) || !ALIAS_STOCK.unidades.some((a) => H.includes(a))) continue;
+      const recs = rows.slice(hi + 1).map((r) => Object.fromEntries(H.map((h, i) => [h, r[i]]).filter(([h]) => h)));
+      const { agg, omitidas } = stockDesdeRegistros(recs);
       if (!agg.size) continue;
-      const conocidos = new Set((await sql`select sku from products`).map((x) => x.sku as string));
-      const nuevos = [...agg].filter(([sku]) => !conocidos.has(sku));
-      let ceros = 0;
-      await sql.begin(async (tx) => {
-        await tx`delete from stock`;
-        for (const [sku, a] of agg) {
-          await tx`insert into stock (sku, nombre, unidades, en_transito, llegada) values (${sku}, ${a.nombre}, ${a.unidades}, ${a.transito}, ${a.llegada})`;
-          if (a.nombre)
-            await tx`insert into products (sku, nombre) values (${sku}, ${a.nombre}) on conflict (sku) do nothing`;
-        }
-        // Productos que se venden pero no aparecen en el informe: stock cero (quiebre)
-        const r = await tx`insert into stock (sku, nombre, unidades)
-                           select p.sku, p.nombre, 0 from products p
-                           where p.activo and p.familia is not null and p.stock_de is null and not exists (select 1 from stock s where s.sku = p.sku)
-                           returning sku`;
-        ceros = r.length;
-      });
-      const partes = [`Stock cargado: ${agg.size} productos.`];
-      if (ceros) partes.push(`${ceros} productos que se venden no aparecen en el informe y quedan con stock 0.`);
-      if (nuevos.length) partes.push(`Códigos sin ventas registradas: ${nuevos.map(([sku, a]) => `${a.nombre ?? ""} (${sku})`).join(", ")}.`);
-      if (omitidas) partes.push(`${omitidas} artículos de merchandising omitidos.`);
-      return { ok: true, mensaje: partes.join(" "), filas: agg.size };
+      return guardarStock(agg, omitidas);
     }
   }
   return { ok: false, mensaje: "No encontré columnas de código/SKU y stock/existencia en el archivo." };

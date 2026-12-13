@@ -1,6 +1,8 @@
 // Crea/actualiza las tablas y el equipo inicial. Se ejecuta en cada build.
 import postgres from "postgres";
 import bcrypt from "bcryptjs";
+import fs from "node:fs";
+import path from "node:path";
 
 const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
 if (!url) {
@@ -147,6 +149,35 @@ const team = [
   { username: "nicolas", name: "Nicolás", role: "bodega", vendedor: null },
 ];
 
+// Precarga la base de ventas inicial (seed/importvet-seed.json) solo si la app está vacía
+async function cargarSeed() {
+  const file = path.join(process.cwd(), "seed", "importvet-seed.json");
+  if (!fs.existsSync(file)) return;
+  const [{ n }] = await sql`select count(*)::int n from sales_lines`;
+  if (n > 0) {
+    console.log("[migrate] La base ya tiene ventas: no se carga la base inicial.");
+    return;
+  }
+  const d = JSON.parse(fs.readFileSync(file, "utf8"));
+  const lote = async (tx, tabla, rows, extra = "") => {
+    for (let i = 0; i < rows.length; i += 500) {
+      await tx`insert into ${tx(tabla)} ${tx(rows.slice(i, i + 500))} ${tx.unsafe(extra)}`;
+    }
+  };
+  await sql.begin(async (tx) => {
+    await lote(tx, "products", d.products, "on conflict (sku) do nothing");
+    await lote(tx, "clients", d.clients.map((c) => ({ ...c, rep_username: c.rep_username })), "on conflict (cliente) do nothing");
+    await lote(tx, "sales_history", d.sales_history, "on conflict do nothing");
+    await lote(tx, "goals", d.goals, "on conflict do nothing");
+    await lote(tx, "sales_lines", d.sales_lines);
+    await lote(tx, "stock", d.stock, "on conflict (sku) do nothing");
+    await tx`insert into imports (tipo, archivo, filas, detalle)
+             values ('inicial', 'importvet-seed.json', ${d.sales_lines.length},
+                     ${`Base inicial: ${d.sales_lines.length} líneas de venta 2026, histórico 2024-2025, metas, ${d.clients.length} clientes y stock.`})`;
+  });
+  console.log(`[migrate] Base inicial cargada: ${d.sales_lines.length} líneas de venta, ${d.clients.length} clientes, ${d.stock.length} productos en stock.`);
+}
+
 try {
   await sql.unsafe(schema);
   for (const u of team) {
@@ -154,17 +185,26 @@ try {
               values (${u.username}, ${u.name}, ${u.role}, ${u.vendedor})
               on conflict (username) do nothing`;
   }
-  const adminUser = process.env.ADMIN_USER;
-  const adminPass = process.env.ADMIN_PASSWORD;
-  if (adminUser && adminPass) {
+  const adminUser = (process.env.ADMIN_USER || "").trim().toLowerCase();
+  const adminPass = (process.env.ADMIN_PASSWORD || "").trim();
+  // ADMIN_RESET=si fuerza la clave aunque el socio ya tenga una (para recuperar el acceso)
+  const reset = /^(si|sí|true|1)$/i.test((process.env.ADMIN_RESET || "").trim());
+  if (!adminUser || !adminPass) {
+    console.log("[migrate] ADMIN_USER o ADMIN_PASSWORD no están definidas: no se fijó ninguna clave de socio.");
+  } else {
     const hash = await bcrypt.hash(adminPass, 10);
-    // Solo fija la clave si el socio aún no tiene una (no pisa cambios hechos en la app)
+    const [antes] = await sql`select password_hash is not null tiene from users where lower(username) = ${adminUser}`;
+    // Sin reset, solo fija la clave si el socio aún no tiene una (no pisa cambios hechos en la app)
     await sql`insert into users (username, name, role, password_hash)
               values (${adminUser}, ${adminUser}, 'socio', ${hash})
               on conflict (username) do update set
-                password_hash = coalesce(users.password_hash, excluded.password_hash),
+                password_hash = ${reset ? sql`excluded.password_hash` : sql`coalesce(users.password_hash, excluded.password_hash)`},
                 role = 'socio', active = true`;
+    if (reset) console.log(`[migrate] Clave del socio '${adminUser}' reemplazada por ADMIN_PASSWORD (ADMIN_RESET activo).`);
+    else if (antes?.tiene) console.log(`[migrate] El socio '${adminUser}' ya tenía clave: se mantiene. Para reemplazarla, agrega ADMIN_RESET=si.`);
+    else console.log(`[migrate] Clave del socio '${adminUser}' fijada desde ADMIN_PASSWORD.`);
   }
+  await cargarSeed();
   console.log("[migrate] OK");
 } catch (e) {
   console.error("[migrate] Error:", e);

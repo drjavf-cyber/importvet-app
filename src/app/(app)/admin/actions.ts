@@ -59,3 +59,20 @@ export async function asignarCliente(form: FormData) {
   await sql`update clients set rep_username = ${rep}, rep_manual = true where cliente = ${cliente}`;
   revalidatePath("/admin");
 }
+
+export async function sincronizarKameAccion(_: ImportResult | null, form: FormData): Promise<ImportResult> {
+  await requireSession(["socio"]);
+  const { sincronizarKame } = await import("@/lib/kame");
+  const desde = String(form.get("desde") ?? "");
+  const hasta = String(form.get("hasta") ?? "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(desde) || !/^\d{4}-\d{2}-\d{2}$/.test(hasta) || desde > hasta) return { ok: false, mensaje: "Revisa las fechas." };
+  const r = await sincronizarKame(desde, hasta, form.get("stock") === "on");
+  revalidatePath("/", "layout");
+  return r;
+}
+
+export async function diagnosticoKameAccion(): Promise<{ ok: boolean; texto: string }> {
+  await requireSession(["socio"]);
+  const { diagnosticoKame } = await import("@/lib/kame");
+  return diagnosticoKame();
+}
