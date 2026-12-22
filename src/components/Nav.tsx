@@ -11,6 +11,7 @@ const ITEMS: { href: string; label: string; roles: Role[] }[] = [
   { href: "/cartera", label: "Cartera", roles: ["socio", "rep"] },
   { href: "/stock", label: "Stock", roles: ["socio", "rep", "bodega"] },
   { href: "/pedidos", label: "Pedidos", roles: ["socio", "rep", "bodega"] },
+  { href: "/facturacion", label: "Facturación pendiente", roles: ["socio", "rep", "bodega"] },
   { href: "/visitas", label: "Visitas", roles: ["socio", "rep"] },
   { href: "/productos", label: "Productos", roles: ["socio", "rep", "bodega"] },
   { href: "/admin", label: "Administración", roles: ["socio"] },

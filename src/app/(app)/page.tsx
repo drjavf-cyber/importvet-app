@@ -14,6 +14,9 @@ export default async function Home() {
   const alertas = st.rows.filter((x) => ["quiebre", "critico", "reponer"].includes(x.estado));
   const [ped] = await sql`select count(*)::int n from orders where estado = 'pendiente'
                           and (${s.role !== "rep"} or user_id = ${s.uid})`;
+  const [fac] = await sql`select coalesce(sum(pendiente),0)::int u, count(distinct rut)::int e,
+                          coalesce(max(extract(day from now() - created_at)),0)::int d
+                          from billing_pending where estado = 'pendiente'`;
 
   return (
     <>
@@ -96,6 +99,16 @@ export default async function Home() {
           </div>
           <div className="text-3xl font-semibold tabular-nums">{ped.n}</div>
           <p className="text-sm text-slate-500">pendientes</p>
+        </div>
+        <div className="card">
+          <div className="mb-3 flex items-center justify-between">
+            <h2>Facturación pendiente</h2>
+            <Link href="/facturacion" className="text-sm text-brand-600 hover:underline">Ver detalle</Link>
+          </div>
+          <div className="text-3xl font-semibold tabular-nums">{num(fac.u)}</div>
+          <p className="text-sm text-slate-500">
+            unidades por facturar{fac.u ? ` · ${fac.e} empresa${fac.e === 1 ? "" : "s"} · la más antigua lleva ${fac.d} días` : ""}
+          </p>
         </div>
       </div>
     </>

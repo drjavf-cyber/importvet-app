@@ -137,6 +137,57 @@ create table if not exists imports (
   user_id integer references users(id),
   created_at timestamptz not null default now()
 );
+
+-- Facturación pendiente: productos entregados/comprometidos que falta facturar
+create table if not exists billing_pending (
+  id bigserial primary key,
+  rut text not null,          -- normalizado: 12345678-9
+  empresa text not null,
+  sku text not null,
+  producto text not null,
+  cantidad integer not null check (cantidad > 0),
+  pendiente integer not null check (pendiente >= 0),
+  notas text,
+  estado text not null default 'pendiente' check (estado in ('pendiente','facturado','anulado')),
+  user_id integer references users(id),
+  created_at timestamptz not null default now(),
+  closed_at timestamptz
+);
+create index if not exists billing_pending_rut on billing_pending (rut, estado);
+
+-- Facturas leídas (correo o carga manual); una sola vez por emisor+tipo+folio
+create table if not exists invoices (
+  id bigserial primary key,
+  emisor_rut text not null,
+  tipo integer not null,
+  folio bigint not null,
+  fecha date,
+  receptor_rut text not null,
+  receptor_nombre text,
+  total numeric,
+  origen text,
+  created_at timestamptz not null default now(),
+  unique (emisor_rut, tipo, folio)
+);
+
+create table if not exists invoice_lines (
+  id bigserial primary key,
+  invoice_id bigint not null references invoices(id) on delete cascade,
+  codigo text,
+  nombre text,
+  sku text,                   -- producto reconocido (null si no se reconoció)
+  cantidad numeric not null,
+  rebajado numeric not null default 0
+);
+
+-- Historial: cuánto de cada solicitud rebajó cada factura
+create table if not exists billing_matches (
+  id bigserial primary key,
+  pending_id bigint not null references billing_pending(id),
+  invoice_id bigint not null references invoices(id) on delete cascade,
+  cantidad integer not null,
+  created_at timestamptz not null default now()
+);
 `;
 
 // Equipo inicial (sin clave: un socio les asigna la clave en Administración)

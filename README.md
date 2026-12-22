@@ -39,3 +39,11 @@ npm install
 npm run migrate
 npm run dev
 ```
+
+## Facturación pendiente
+
+- Menú **Facturación pendiente** (todos los perfiles): se ingresa RUT, empresa, producto y cantidad pendiente.
+- Las facturas se reciben en `POST /api/facturas` con `Authorization: Bearer <CRON_SECRET>`: el XML del SII tal cual, o JSON `{ documentos: [{ tipo, folio, fecha, emisor_rut, emisor_nombre, receptor_rut, receptor_nombre, lineas: [{ codigo, nombre, cantidad }] }] }`.
+- Solo se aceptan facturas (tipo 33/34) emitidas por Importvet: si existe la variable `IMPORTVET_RUT`, se compara el RUT del emisor; si no, que el nombre del emisor contenga "Importvet".
+- Cada factura rebaja lo pendiente del mismo RUT y producto, partiendo por la solicitud más antigua. Las presentaciones Salco rebajan el producto base. Cada folio se procesa una sola vez.
+- La lectura diaria del correo se hace con `scripts/gmail-facturas.gs` (Google Apps Script en la cuenta que recibe las facturas); las instrucciones están al inicio del archivo.
